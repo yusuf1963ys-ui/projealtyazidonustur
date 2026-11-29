@@ -1,7 +1,8 @@
-"""Argos Translate ile düşük bellekli yerel çift yönlü cümle çevirisi modülü."""
+"""Argos Translate ile düşük bellekli yerel çift yönlü cümle ve kelime çevirisi modülü."""
 
 import gc
 import os
+import re
 import threading
 
 os.environ.setdefault("MKL_NUM_THREADS", "2")
@@ -256,9 +257,31 @@ def translate_texts(
         ) from exc
 
 
+def clean_word(word: str) -> str:
+    """Kelimenin başındaki ve sonundaki noktalama işaretlerini temizler."""
+    stripped = (word or "").strip()
+    if not stripped:
+        return ""
+    cleaned = re.sub(r"^[^\w]+|[^\w]+$", "", stripped, flags=re.UNICODE)
+    return cleaned.strip("_").strip()
+
+
 def translate_text(text: str, source_lang: str, target_lang: str) -> str:
     """Tek bir metni source_lang dilinden target_lang diline çevirir."""
     cleaned = (text or "").strip()
     if not cleaned:
         return ""
     return translate_texts([cleaned], source_lang=source_lang, target_lang=target_lang)[0]
+
+
+def translate_word(word: str, source_lang: str, target_lang: str) -> tuple[str, str]:
+    """Tekil bir kelimeyi noktalama işaretlerinden arındırıp hedef dile çevirir."""
+    cleaned = clean_word(word)
+    if not cleaned:
+        raise TranslationError("Çevrilecek geçerli bir kelime bulunamadı.")
+    translated = translate_text(
+        cleaned,
+        source_lang=source_lang,
+        target_lang=target_lang,
+    )
+    return cleaned, translated

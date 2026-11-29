@@ -7,10 +7,16 @@ from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from backend.audio import AudioExtractionError, extract_audio
 from backend.transcribe import TranscriptionError, release_models, transcribe_audio
-from backend.translate import TranslationError, translate_texts
+from backend.translate import (
+    TranslationError,
+    clean_word,
+    translate_texts,
+    translate_word,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -20,8 +26,14 @@ SUPPORTED_LANGUAGES = {"tr", "en", "de", "fr", "es"}
 
 app = FastAPI(
     title="Çift Altyazı Dil Öğrenme API",
-    version="0.4.0",
+    version="0.5.0",
 )
+
+
+class WordTranslationRequest(BaseModel):
+    word: str
+    source_lang: str
+    target_lang: str
 
 
 @app.get("/api/health")
@@ -130,6 +142,56 @@ def create_transcription(
         video_path.unlink(missing_ok=True)
         wav_path.unlink(missing_ok=True)
         shutil.rmtree(request_temp_dir, ignore_errors=True)
+
+
+@app.post("/api/translate-word")
+def create_word_translation(payload: WordTranslationRequest) -> dict[str, str]:
+    """Tekil kelimenin noktalama işaretlerini temizleyip hedef dile çevirir."""
+    normalized_source = (payload.source_lang or "").strip().lower()
+    normalized_target = (payload.target_lang or "").strip().lower()
+
+    if normalized_source not in SUPPORTED_LANGUAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Desteklenmeyen kaynak dil kodu: {payload.source_lang}",
+        )
+
+    if normalized_target not in SUPPORTED_LANGUAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Desteklenmeyen hedef dil kodu: {payload.target_lang}",
+        )
+
+    if normalized_source == normalized_target:
+        raise HTTPException(
+            status_code=400,
+            detail="Kaynak ve hedef dil aynı olamaz. Çeviri için farklı diller seçin.",
+        )
+
+    cleaned = clean_word(payload.word)
+    if not cleaned:
+        raise HTTPException(
+            status_code=400,
+            detail="Çevrilecek geçerli bir kelime bulunamadı.",
+        )
+
+    try:
+        word, translation = translate_word(
+            cleaned,
+            source_lang=normalized_source,
+            target_lang=normalized_target,
+        )
+        return {
+            "word": word,
+            "translation": translation,
+        }
+    except TranslationError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Kelime çevrilirken beklenmeyen bir hata oluştu: {exc}",
+        ) from exc
 
 
 app.mount(

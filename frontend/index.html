@@ -109,10 +109,43 @@
         </div>
       </section>
 
-      <section class="subtitle-box" aria-label="Çift altyazı önizleme alanı">
+      <section id="subtitle-box" class="subtitle-box" aria-label="Çift altyazı önizleme alanı">
+        <div
+          id="word-popup"
+          class="word-popup"
+          role="dialog"
+          aria-label="Kelime anlamı"
+          hidden
+        >
+          <div class="word-popup-header">
+            <span id="word-popup-word" class="word-popup-word"></span>
+            <button
+              id="word-popup-close"
+              class="word-popup-close"
+              type="button"
+              title="Kapat"
+              aria-label="Kapat"
+            >
+              ×
+            </button>
+          </div>
+          <p id="word-popup-translation" class="word-popup-translation"></p>
+        </div>
+
         <div class="subtitle-header">
           <span class="subtitle-tag">Çift Altyazı Alanı</span>
-          <span id="subtitle-pair" class="subtitle-pair">İngilizce → Türkçe</span>
+          <div class="subtitle-controls">
+            <button
+              id="repeat-sentence-btn"
+              class="btn-repeat"
+              type="button"
+              title="Aktif cümleyi baştan sona tekrar dinle (Kısayol: R)"
+              disabled
+            >
+              ↻ Cümleyi Tekrarla <kbd class="kbd-hint">R</kbd>
+            </button>
+            <span id="subtitle-pair" class="subtitle-pair">İngilizce → Türkçe</span>
+          </div>
         </div>
         <div class="subtitle-lines">
           <p id="subtitle-source" class="subtitle-line subtitle-line-source subtitle-placeholder">

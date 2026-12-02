@@ -1,4 +1,4 @@
-"""FFmpeg kullanarak video dosyasından 16kHz mono WAV ses ayrıştırma modülü."""
+"""FFmpeg ve ffprobe kullanarak video süresi ölçme ve 16kHz mono WAV ses ayrıştırma modülü."""
 
 from pathlib import Path
 import shutil
@@ -6,12 +6,104 @@ import subprocess
 
 
 class AudioExtractionError(RuntimeError):
-    """Ses ayrıştırma sırasında oluşan hataları temsil eder."""
+    """Ses ayrıştırma veya video süresi okuma sırasında oluşan hataları temsil eder."""
+
+
+def _find_binary(binary_name: str) -> str | None:
+    """İstenen FFmpeg aracını PATH içinde veya ffmpeg dizininde arar."""
+    found = shutil.which(binary_name)
+    if found:
+        return found
+
+    if binary_name == "ffprobe":
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            ffmpeg_path = Path(ffmpeg_bin)
+            sibling = ffmpeg_path.with_name(
+                "ffprobe.exe" if ffmpeg_path.suffix.lower() == ".exe" else "ffprobe"
+            )
+            if sibling.exists():
+                return str(sibling)
+
+    return None
+
+
+def _run_ffprobe_duration(ffprobe_bin: str, source_path: Path, entry: str) -> float | None:
+    command = [
+        ffprobe_bin,
+        "-v",
+        "error",
+        "-show_entries",
+        entry,
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(source_path),
+    ]
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            creationflags=creation_flags,
+        )
+    except FileNotFoundError as exc:
+        raise AudioExtractionError(
+            "ffprobe çalıştırılamadı. Lütfen FFmpeg'i kurup sistem PATH değişkenine ekleyin."
+        ) from exc
+    except OSError as exc:
+        raise AudioExtractionError(
+            f"ffprobe başlatılırken sistem hatası oluştu: {exc}"
+        ) from exc
+
+    if result.returncode != 0:
+        return None
+
+    for line in (result.stdout or "").splitlines():
+        raw = line.strip()
+        if not raw or raw.upper() == "N/A":
+            continue
+        try:
+            duration = float(raw)
+            if duration > 0:
+                return duration
+        except ValueError:
+            continue
+
+    return None
+
+
+def get_video_duration(video_path: str | Path) -> float:
+    """ffprobe kullanarak verilen video dosyasının süresini saniye cinsinden döndürür."""
+    ffprobe_bin = _find_binary("ffprobe")
+    if not ffprobe_bin:
+        raise AudioExtractionError(
+            "ffprobe (FFmpeg) bulunamadı. Lütfen FFmpeg'i kurup sistem PATH değişkenine ekleyin."
+        )
+
+    source_path = Path(video_path)
+    if not source_path.exists():
+        raise AudioExtractionError("Süresi ölçülecek video dosyası bulunamadı.")
+
+    duration = _run_ffprobe_duration(ffprobe_bin, source_path, "format=duration")
+    if duration is None:
+        duration = _run_ffprobe_duration(ffprobe_bin, source_path, "stream=duration")
+
+    if duration is None:
+        raise AudioExtractionError(
+            "Video süresi okunamadı. Dosyanın geçerli ve bozulmamış bir video olduğundan emin olun."
+        )
+
+    return duration
 
 
 def extract_audio(video_path: str | Path, output_wav_path: str | Path) -> Path:
     """Verilen video dosyasından 16kHz mono PCM WAV ses dosyası üretir."""
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = _find_binary("ffmpeg")
     if not ffmpeg_bin:
         raise AudioExtractionError(
             "FFmpeg bulunamadı. Lütfen FFmpeg'i kurup sistem PATH değişkenine ekleyin."

@@ -88,6 +88,30 @@
       Kaynak ve hedef dil aynı seçildi. Çift yönlü çeviri için farklı diller seçin.
     </div>
 
+    <div id="duration-warning" class="banner banner-error" role="alert" hidden>
+      Video 30 dakikadan uzun olamaz. Lütfen en fazla 30 dakikalık bir video seçin.
+    </div>
+
+    <div id="progress-panel" class="progress-panel" role="status" aria-live="polite" hidden>
+      <div class="progress-header">
+        <div class="progress-step-wrap">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="progress-step" class="progress-step">İşlem hazırlanıyor...</span>
+        </div>
+        <span id="progress-percent" class="progress-percent">0%</span>
+      </div>
+      <div
+        class="progress-track"
+        role="progressbar"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow="0"
+        id="progress-bar-role"
+      >
+        <div id="progress-fill" class="progress-fill" style="width: 0%;"></div>
+      </div>
+    </div>
+
     <div id="transcribe-status" class="banner" role="status" aria-live="polite" hidden>
       <span id="transcribe-spinner" class="spinner" aria-hidden="true" hidden></span>
       <span id="transcribe-status-text"></span>

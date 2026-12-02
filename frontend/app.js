@@ -8,6 +8,13 @@ const targetLangSelect = document.getElementById("target-lang");
 const swapLangBtn = document.getElementById("swap-lang-btn");
 const transcribeBtn = document.getElementById("transcribe-btn");
 const langWarningEl = document.getElementById("lang-warning");
+const durationWarningEl = document.getElementById("duration-warning");
+
+const progressPanelEl = document.getElementById("progress-panel");
+const progressStepEl = document.getElementById("progress-step");
+const progressPercentEl = document.getElementById("progress-percent");
+const progressBarRoleEl = document.getElementById("progress-bar-role");
+const progressFillEl = document.getElementById("progress-fill");
 
 const transcribeStatusEl = document.getElementById("transcribe-status");
 const transcribeSpinnerEl = document.getElementById("transcribe-spinner");
@@ -27,12 +34,18 @@ const wordPopupCloseBtn = document.getElementById("word-popup-close");
 const healthBadge = document.getElementById("health-badge");
 const healthText = document.getElementById("health-text");
 
+const MAX_VIDEO_DURATION_SECONDS = 1800; // 30 dakika
+const POLL_INTERVAL_MS = 1000;
+
 let currentVideoUrl = null;
 let selectedFile = null;
+let isVideoTooLong = false;
 let subtitleSegments = [];
 let lastRenderedIndex = -2;
 let lastKnownSegmentIndex = -1;
 let isTranscribing = false;
+let pollTimerId = null;
+let activeJobId = null;
 
 let repeatStopTime = null;
 let ignoreNextSeekEvent = false;
@@ -82,9 +95,42 @@ function setTranscribeStatus(type, message, showSpinner = false) {
   transcribeStatusEl.hidden = false;
 }
 
+function formatDuration(seconds) {
+  const totalSeconds = Math.floor(seconds);
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${mins} dk ${String(secs).padStart(2, "0")} sn`;
+}
+
+function setProgressPanel(visible, progress = 0, stepText = "") {
+  if (!visible) {
+    progressPanelEl.hidden = true;
+    progressFillEl.style.width = "0%";
+    progressPercentEl.textContent = "0%";
+    progressBarRoleEl.setAttribute("aria-valuenow", "0");
+    progressStepEl.textContent = "";
+    return;
+  }
+
+  const clamped = Math.max(0, Math.min(100, Math.round(progress)));
+  progressPanelEl.hidden = false;
+  progressFillEl.style.width = `${clamped}%`;
+  progressPercentEl.textContent = `${clamped}%`;
+  progressBarRoleEl.setAttribute("aria-valuenow", String(clamped));
+  progressStepEl.textContent = stepText || "İşlem devam ediyor...";
+}
+
+function stopStatusPolling() {
+  if (pollTimerId !== null) {
+    clearTimeout(pollTimerId);
+    pollTimerId = null;
+  }
+  activeJobId = null;
+}
+
 function setControlsBusy(busy) {
   isTranscribing = busy;
-  transcribeBtn.disabled = busy || !selectedFile;
+  transcribeBtn.disabled = busy || !selectedFile || isVideoTooLong;
   transcribeBtn.textContent = busy ? "İşleniyor..." : "Altyazı Oluştur";
   sourceLangSelect.disabled = busy;
   targetLangSelect.disabled = busy;
@@ -458,17 +504,39 @@ function updateActiveSubtitle() {
   }
 }
 
+function handleVideoMetadataLoaded() {
+  const duration = videoPlayer.duration;
+  if (Number.isFinite(duration) && duration > MAX_VIDEO_DURATION_SECONDS) {
+    isVideoTooLong = true;
+    durationWarningEl.textContent = `Seçilen video ${formatDuration(
+      duration
+    )} uzunluğunda. En fazla 30 dakikalık videolar işlenebilir.`;
+    durationWarningEl.hidden = false;
+    setControlsBusy(isTranscribing);
+  } else {
+    isVideoTooLong = false;
+    durationWarningEl.hidden = true;
+    setControlsBusy(isTranscribing);
+  }
+}
+
 function handleVideoSelect(event) {
   const file = event.target.files && event.target.files[0];
   if (!file) {
     return;
   }
 
+  stopStatusPolling();
+  setProgressPanel(false);
+
   if (currentVideoUrl) {
     URL.revokeObjectURL(currentVideoUrl);
   }
 
   selectedFile = file;
+  isVideoTooLong = false;
+  durationWarningEl.hidden = true;
+
   currentVideoUrl = URL.createObjectURL(file);
   videoPlayer.src = currentVideoUrl;
   videoPlayer.hidden = false;
@@ -479,7 +547,7 @@ function handleVideoSelect(event) {
   fileNameEl.classList.remove("file-name-empty");
   fileNameEl.title = file.name;
 
-  transcribeBtn.disabled = false;
+  setControlsBusy(false);
   setTranscribeStatus(null, "");
   resetSubtitles(
     'Çift altyazı çıkarmak için "Altyazı Oluştur" butonuna basın',
@@ -487,8 +555,95 @@ function handleVideoSelect(event) {
   );
 }
 
+async function pollJobStatus(jobId) {
+  if (activeJobId !== jobId) {
+    return;
+  }
+
+  try {
+    const response = await fetch(`/api/status/${encodeURIComponent(jobId)}`, {
+      cache: "no-store",
+    });
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (parseErr) {
+      data = null;
+    }
+
+    if (activeJobId !== jobId) {
+      return;
+    }
+
+    if (!response.ok) {
+      const errorMessage =
+        (data && data.detail) ||
+        `İşlem durumu sorgulanamadı (HTTP ${response.status}).`;
+      throw new Error(errorMessage);
+    }
+
+    const status = data && data.status;
+    const progress = typeof data?.progress === "number" ? data.progress : 0;
+    const step = (data && data.step) || "İşleniyor...";
+
+    setProgressPanel(true, progress, step);
+
+    if (status === "done") {
+      stopStatusPolling();
+      const receivedSegments = Array.isArray(data && data.segments)
+        ? data.segments
+        : [];
+
+      subtitleSegments = receivedSegments;
+      lastRenderedIndex = -2;
+      lastKnownSegmentIndex = subtitleSegments.length > 0 ? 0 : -1;
+
+      setProgressPanel(false);
+      if (subtitleSegments.length > 0) {
+        setTranscribeStatus(
+          "ok",
+          `Çift altyazı hazır (${subtitleSegments.length} cümle/segment).`
+        );
+        updateActiveSubtitle();
+      } else {
+        resetSubtitles("Videoda konuşma tespit edilemedi.", "");
+        setTranscribeStatus("warning", "Videoda konuşma tespit edilemedi.");
+      }
+      setControlsBusy(false);
+      return;
+    }
+
+    if (status === "error") {
+      stopStatusPolling();
+      setProgressPanel(false);
+      setTranscribeStatus(
+        "error",
+        (data && data.error) || "Altyazı ve çeviri çıkarılırken bir hata oluştu."
+      );
+      setControlsBusy(false);
+      return;
+    }
+
+    pollTimerId = setTimeout(() => {
+      pollJobStatus(jobId);
+    }, POLL_INTERVAL_MS);
+  } catch (error) {
+    if (activeJobId !== jobId) {
+      return;
+    }
+    stopStatusPolling();
+    setProgressPanel(false);
+    setTranscribeStatus(
+      "error",
+      error.message || "İşlem durumu alınırken bağlantı hatası oluştu."
+    );
+    setControlsBusy(false);
+  }
+}
+
 async function handleTranscribe() {
-  if (!selectedFile || isTranscribing) {
+  if (!selectedFile || isTranscribing || isVideoTooLong) {
     return;
   }
 
@@ -503,12 +658,10 @@ async function handleTranscribe() {
 
   clearRepeatLock();
   closeWordPopup();
+  stopStatusPolling();
+  setTranscribeStatus(null, "");
   setControlsBusy(true);
-  setTranscribeStatus(
-    "info",
-    "Ses ayrıştırılıyor, altyazı çıkarılıyor ve çevriliyor...",
-    true
-  );
+  setProgressPanel(true, 5, "Video arka uca aktarılıyor...");
 
   try {
     const formData = new FormData();
@@ -531,34 +684,25 @@ async function handleTranscribe() {
     if (!response.ok) {
       const errorMessage =
         (data && data.detail) ||
-        `Altyazı ve çeviri oluşturulamadı (HTTP ${response.status}).`;
+        `Altyazı işlemi başlatılamadı (HTTP ${response.status}).`;
       throw new Error(errorMessage);
     }
 
-    const receivedSegments = Array.isArray(data && data.segments)
-      ? data.segments
-      : [];
-
-    subtitleSegments = receivedSegments;
-    lastRenderedIndex = -2;
-    lastKnownSegmentIndex = subtitleSegments.length > 0 ? 0 : -1;
-
-    if (subtitleSegments.length > 0) {
-      setTranscribeStatus(
-        "ok",
-        `Çift altyazı hazır (${subtitleSegments.length} cümle/segment).`
-      );
-      updateActiveSubtitle();
-    } else {
-      resetSubtitles("Videoda konuşma tespit edilemedi.", "");
-      setTranscribeStatus("warning", "Videoda konuşma tespit edilemedi.");
+    const jobId = data && data.job_id;
+    if (!jobId) {
+      throw new Error("Sunucudan geçerli işlem kimliği (job_id) alınamadı.");
     }
+
+    activeJobId = jobId;
+    setProgressPanel(true, 10, "Video süresi kontrol ediliyor...");
+    pollJobStatus(jobId);
   } catch (error) {
+    stopStatusPolling();
+    setProgressPanel(false);
     setTranscribeStatus(
       "error",
       error.message || "Altyazı ve çeviri çıkarılırken bir hata oluştu."
     );
-  } finally {
     setControlsBusy(false);
   }
 }
@@ -657,6 +801,7 @@ videoPlayer.addEventListener("ended", () => {
 });
 
 videoInput.addEventListener("change", handleVideoSelect);
+videoPlayer.addEventListener("loadedmetadata", handleVideoMetadataLoaded);
 sourceLangSelect.addEventListener("change", updateLanguageState);
 targetLangSelect.addEventListener("change", updateLanguageState);
 swapLangBtn.addEventListener("click", handleSwapLanguages);
@@ -673,6 +818,7 @@ window.addEventListener("resize", () => {
 });
 
 window.addEventListener("beforeunload", () => {
+  stopStatusPolling();
   if (currentVideoUrl) {
     URL.revokeObjectURL(currentVideoUrl);
   }

@@ -599,13 +599,21 @@ body {
   justify-content: center;
   gap: 6px;
   text-align: center;
-  min-height: 68px;
+  min-height: 74px;
+  max-width: 820px;
+  margin: 0 auto;
 }
 
 .subtitle-line {
+  width: 100%;
   max-width: 100%;
   word-break: break-word;
-  line-height: 1.4;
+  line-height: 1.42;
+  text-wrap: balance;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 
 .subtitle-line-source {
@@ -725,7 +733,7 @@ body {
   font-size: 0.86rem;
 }
 
-@media (max-width: 1020px) {
+@media (max-width: 1180px) {
   .top-bar {
     flex-wrap: wrap;
     padding: 10px 12px;

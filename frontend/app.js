@@ -5,6 +5,7 @@ const playerPlaceholder = document.getElementById("player-placeholder");
 
 const sourceLangSelect = document.getElementById("source-lang");
 const targetLangSelect = document.getElementById("target-lang");
+const modelSizeSelect = document.getElementById("model-size");
 const swapLangBtn = document.getElementById("swap-lang-btn");
 const transcribeBtn = document.getElementById("transcribe-btn");
 const langWarningEl = document.getElementById("lang-warning");
@@ -134,6 +135,7 @@ function setControlsBusy(busy) {
   transcribeBtn.textContent = busy ? "İşleniyor..." : "Altyazı Oluştur";
   sourceLangSelect.disabled = busy;
   targetLangSelect.disabled = busy;
+  modelSizeSelect.disabled = busy;
   swapLangBtn.disabled = busy;
   videoInput.disabled = busy;
   updateRepeatButtonState();
@@ -668,6 +670,7 @@ async function handleTranscribe() {
     formData.append("video", selectedFile);
     formData.append("source_lang", sourceLangSelect.value);
     formData.append("target_lang", targetLangSelect.value);
+    formData.append("model_size", modelSizeSelect.value);
 
     const response = await fetch("/api/transcribe", {
       method: "POST",

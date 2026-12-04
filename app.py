@@ -6,6 +6,7 @@ import threading
 import time
 
 # 8 GB gibi sınırlı RAM'e sahip sistemlerde Intel MKL bellek taşmasını önle
+os.environ["HF_HUB_DISABLE_XET"] = "1"
 os.environ.setdefault("MKL_NUM_THREADS", "2")
 os.environ.setdefault("OMP_NUM_THREADS", "2")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
@@ -68,6 +69,8 @@ def main() -> None:
         webview.start()
     finally:
         server.should_exit = True
+        server_thread.join(timeout=0.5)
+        os._exit(0)
 
 
 if __name__ == "__main__":

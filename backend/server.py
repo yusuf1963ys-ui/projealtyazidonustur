@@ -12,7 +12,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from backend.audio import AudioExtractionError, extract_audio, get_video_duration
-from backend.transcribe import TranscriptionError, release_models, transcribe_audio
+from backend.transcribe import (
+    DEFAULT_MODEL_SIZE,
+    TranscriptionError,
+    normalize_model_size,
+    release_models,
+    transcribe_audio,
+)
 from backend.translate import (
     TranslationError,
     clean_word,
@@ -32,7 +38,7 @@ jobs_lock = threading.Lock()
 
 app = FastAPI(
     title="Çift Altyazı Dil Öğrenme API",
-    version="1.0.0",
+    version="1.1.0",
 )
 
 
@@ -65,6 +71,7 @@ def _run_transcription_job(
     wav_path: Path,
     source_lang: str,
     target_lang: str,
+    model_size: str,
 ) -> None:
     """Video işleme hattını arka plan iş parçacığında adım adım yürütür."""
     try:
@@ -97,10 +104,13 @@ def _run_transcription_job(
             job_id,
             status="processing",
             progress=55,
-            step="Konuşmalar metne dönüştürülüyor (faster-whisper)...",
+            step=f"Konuşmalar metne dönüştürülüyor (faster-whisper · {model_size})...",
         )
-        segments = transcribe_audio(wav_path, source_lang=source_lang)
-        release_models()
+        segments = transcribe_audio(
+            wav_path,
+            source_lang=source_lang,
+            model_size=model_size,
+        )
 
         _update_job(
             job_id,
@@ -109,11 +119,25 @@ def _run_transcription_job(
             step="Altyazılar hedef dile çevriliyor (Argos Translate)...",
         )
         if segments:
-            translations = translate_texts(
-                [seg["text"] for seg in segments],
-                source_lang=source_lang,
-                target_lang=target_lang,
-            )
+            source_texts = [seg["text"] for seg in segments]
+            try:
+                translations = translate_texts(
+                    source_texts,
+                    source_lang=source_lang,
+                    target_lang=target_lang,
+                )
+            except TranslationError as exc:
+                # Düşük RAM'li sistemlerde bellek yetmezse Whisper önbelleğini boşaltıp tekrar dene
+                if "memory" in str(exc).lower() or "alloc" in str(exc).lower():
+                    release_models()
+                    translations = translate_texts(
+                        source_texts,
+                        source_lang=source_lang,
+                        target_lang=target_lang,
+                    )
+                else:
+                    raise
+
             translated_segments = [
                 {
                     "start": seg["start"],
@@ -147,7 +171,6 @@ def _run_transcription_job(
             error=f"Altyazı ve çeviri oluşturulurken beklenmeyen bir hata oluştu: {exc}",
         )
     finally:
-        release_models()
         _cleanup_job_files(request_temp_dir, video_path, wav_path)
 
 
@@ -165,10 +188,12 @@ def create_transcription(
     video: UploadFile = File(...),
     source_lang: str = Form("en"),
     target_lang: str = Form("tr"),
+    model_size: str = Form(DEFAULT_MODEL_SIZE),
 ) -> dict[str, str]:
     """Videoyu geçici dosyaya kaydeder, arka plan görevini başlatır ve job_id döndürür."""
     normalized_source = (source_lang or "").strip().lower()
     normalized_target = (target_lang or "").strip().lower()
+    normalized_model_size = normalize_model_size(model_size)
 
     if normalized_source not in SUPPORTED_LANGUAGES:
         raise HTTPException(
@@ -245,6 +270,7 @@ def create_transcription(
             wav_path,
             normalized_source,
             normalized_target,
+            normalized_model_size,
         ),
         name=f"transcribe-{job_id[:8]}",
         daemon=True,

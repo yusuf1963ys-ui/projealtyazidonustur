@@ -16,6 +16,7 @@ const progressStepEl = document.getElementById("progress-step");
 const progressPercentEl = document.getElementById("progress-percent");
 const progressBarRoleEl = document.getElementById("progress-bar-role");
 const progressFillEl = document.getElementById("progress-fill");
+const cancelBtn = document.getElementById("cancel-btn");
 
 const transcribeStatusEl = document.getElementById("transcribe-status");
 const transcribeSpinnerEl = document.getElementById("transcribe-spinner");
@@ -25,12 +26,26 @@ const subtitleBoxEl = document.getElementById("subtitle-box");
 const subtitlePairEl = document.getElementById("subtitle-pair");
 const subtitleSourceEl = document.getElementById("subtitle-source");
 const subtitleTargetEl = document.getElementById("subtitle-target");
+const subtitleBothHiddenEl = document.getElementById("subtitle-both-hidden");
 const repeatSentenceBtn = document.getElementById("repeat-sentence-btn");
+const toggleSourceBtn = document.getElementById("toggle-source-btn");
+const toggleTargetBtn = document.getElementById("toggle-target-btn");
+const speedButtons = Array.from(document.querySelectorAll(".btn-speed"));
 
 const wordPopupEl = document.getElementById("word-popup");
 const wordPopupWordEl = document.getElementById("word-popup-word");
 const wordPopupTranslationEl = document.getElementById("word-popup-translation");
 const wordPopupCloseBtn = document.getElementById("word-popup-close");
+const wordPopupSaveBtn = document.getElementById("word-popup-save");
+
+const vocabOpenBtn = document.getElementById("vocab-open-btn");
+const vocabCountEl = document.getElementById("vocab-count");
+const vocabBackdropEl = document.getElementById("vocab-backdrop");
+const vocabDrawerEl = document.getElementById("vocab-drawer");
+const vocabDrawerCountEl = document.getElementById("vocab-drawer-count");
+const vocabExportBtn = document.getElementById("vocab-export-btn");
+const vocabCloseBtn = document.getElementById("vocab-close-btn");
+const vocabListEl = document.getElementById("vocab-list");
 
 const healthBadge = document.getElementById("health-badge");
 const healthText = document.getElementById("health-text");
@@ -47,6 +62,8 @@ let lastKnownSegmentIndex = -1;
 let isTranscribing = false;
 let pollTimerId = null;
 let activeJobId = null;
+let uploadAbortController = null;
+let transcribeRunSeq = 0;
 
 let repeatStopTime = null;
 let ignoreNextSeekEvent = false;
@@ -55,7 +72,13 @@ let repeatRafId = null;
 
 let selectedWordEl = null;
 let wordRequestSeq = 0;
+let currentPopupEntry = null;
 const wordTranslationCache = new Map();
+
+let vocabItems = [];
+let showSourceSubtitle = true;
+let showTargetSubtitle = true;
+let currentPlaybackRate = 1;
 
 function setHealthState(state, message) {
   healthBadge.className = `health-badge status-${state}`;
@@ -176,9 +199,270 @@ function cleanWordToken(rawWord) {
     .trim();
 }
 
+function getCurrentContextSentence() {
+  if (
+    lastRenderedIndex >= 0 &&
+    lastRenderedIndex < subtitleSegments.length &&
+    subtitleSegments[lastRenderedIndex]
+  ) {
+    return (subtitleSegments[lastRenderedIndex].text || "").trim();
+  }
+  return (subtitleSourceEl.textContent || "").trim();
+}
+
+function normalizeWordKey(word, lang) {
+  const cleaned = (word || "").trim();
+  const code = (lang || "").trim().toLowerCase();
+  return code === "tr" ? cleaned.toLocaleLowerCase("tr-TR") : cleaned.toLowerCase();
+}
+
+function isWordSavedInVocab(word, sourceLang, targetLang) {
+  const src = (sourceLang || "").trim().toLowerCase();
+  const tgt = (targetLang || "").trim().toLowerCase();
+  const targetKey = `${normalizeWordKey(word, src)}|${src}|${tgt}`;
+  return vocabItems.some((item) => {
+    const itemSrc = (item.source_lang || "").trim().toLowerCase();
+    const itemTgt = (item.target_lang || "").trim().toLowerCase();
+    return `${normalizeWordKey(item.word, itemSrc)}|${itemSrc}|${itemTgt}` === targetKey;
+  });
+}
+
+function updatePopupSaveButton() {
+  if (!currentPopupEntry) {
+    wordPopupSaveBtn.hidden = true;
+    wordPopupSaveBtn.disabled = false;
+    wordPopupSaveBtn.classList.remove("is-saved");
+    wordPopupSaveBtn.textContent = "Deftere Kaydet";
+    return;
+  }
+
+  const alreadySaved = isWordSavedInVocab(
+    currentPopupEntry.word,
+    currentPopupEntry.source_lang,
+    currentPopupEntry.target_lang
+  );
+  wordPopupSaveBtn.hidden = false;
+  if (alreadySaved) {
+    wordPopupSaveBtn.textContent = "Kaydedildi ✓";
+    wordPopupSaveBtn.disabled = true;
+    wordPopupSaveBtn.classList.add("is-saved");
+  } else {
+    wordPopupSaveBtn.textContent = "Deftere Kaydet";
+    wordPopupSaveBtn.disabled = false;
+    wordPopupSaveBtn.classList.remove("is-saved");
+  }
+}
+
+function renderVocabDrawer() {
+  const count = vocabItems.length;
+  vocabCountEl.textContent = String(count);
+  vocabDrawerCountEl.textContent = String(count);
+
+  if (count === 0) {
+    vocabExportBtn.classList.add("is-disabled");
+    vocabExportBtn.setAttribute("aria-disabled", "true");
+    vocabListEl.innerHTML =
+      '<p class="vocab-empty">Henüz kaydedilmiş kelime yok.<br/>Altyazıdaki kelimelere tıklayıp <strong>Deftere Kaydet</strong> ile buraya ekleyebilirsiniz.</p>';
+    return;
+  }
+
+  vocabExportBtn.classList.remove("is-disabled");
+  vocabExportBtn.removeAttribute("aria-disabled");
+  vocabListEl.innerHTML = "";
+
+  const fragment = document.createDocumentFragment();
+  vocabItems.forEach((item) => {
+    const card = document.createElement("article");
+    card.className = "vocab-card";
+
+    const topRow = document.createElement("div");
+    topRow.className = "vocab-card-top";
+
+    const wordsWrap = document.createElement("div");
+    wordsWrap.className = "vocab-card-words";
+
+    const wordEl = document.createElement("span");
+    wordEl.className = "vocab-card-word";
+    wordEl.textContent = item.word || "";
+
+    const transEl = document.createElement("span");
+    transEl.className = "vocab-card-translation";
+    transEl.textContent = item.translation || "";
+
+    wordsWrap.appendChild(wordEl);
+    wordsWrap.appendChild(transEl);
+
+    const rightWrap = document.createElement("div");
+    rightWrap.className = "vocab-card-right";
+
+    const langBadge = document.createElement("span");
+    langBadge.className = "vocab-lang-badge";
+    langBadge.textContent = `${item.source_lang || ""} → ${item.target_lang || ""}`;
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "vocab-delete-btn";
+    delBtn.type = "button";
+    delBtn.textContent = "×";
+    delBtn.title = "Kelimeyi sil";
+    delBtn.setAttribute("aria-label", `${item.word || "Kelime"} kaydını sil`);
+    delBtn.dataset.vocabId = item.id;
+
+    rightWrap.appendChild(langBadge);
+    rightWrap.appendChild(delBtn);
+
+    topRow.appendChild(wordsWrap);
+    topRow.appendChild(rightWrap);
+    card.appendChild(topRow);
+
+    if (item.context) {
+      const ctxEl = document.createElement("p");
+      ctxEl.className = "vocab-card-context";
+      ctxEl.textContent = item.context;
+      card.appendChild(ctxEl);
+    }
+
+    fragment.appendChild(card);
+  });
+
+  vocabListEl.appendChild(fragment);
+}
+
+async function fetchVocabList() {
+  try {
+    const response = await fetch("/api/vocab", { cache: "no-store" });
+    if (!response.ok) {
+      return;
+    }
+    const data = await response.json();
+    if (Array.isArray(data)) {
+      vocabItems = data;
+      renderVocabDrawer();
+      updatePopupSaveButton();
+    }
+  } catch (error) {
+    // Sessizce mevcut listeyi koru
+  }
+}
+
+function openVocabDrawer() {
+  closeWordPopup();
+  vocabBackdropEl.hidden = false;
+  vocabDrawerEl.classList.add("is-open");
+  vocabDrawerEl.setAttribute("aria-hidden", "false");
+  fetchVocabList();
+}
+
+function closeVocabDrawer() {
+  vocabBackdropEl.hidden = true;
+  vocabDrawerEl.classList.remove("is-open");
+  vocabDrawerEl.setAttribute("aria-hidden", "true");
+}
+
+async function handleSaveCurrentWord() {
+  if (!currentPopupEntry || wordPopupSaveBtn.disabled) {
+    return;
+  }
+
+  wordPopupSaveBtn.disabled = true;
+  wordPopupSaveBtn.textContent = "Kaydediliyor...";
+
+  try {
+    const response = await fetch("/api/vocab", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(currentPopupEntry),
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const data = await response.json();
+    if (Array.isArray(data && data.items)) {
+      vocabItems = data.items;
+    } else if (data && data.item) {
+      vocabItems = [data.item, ...vocabItems];
+    }
+
+    renderVocabDrawer();
+    updatePopupSaveButton();
+  } catch (error) {
+    wordPopupSaveBtn.disabled = false;
+    wordPopupSaveBtn.textContent = "Deftere Kaydet";
+  }
+}
+
+async function handleDeleteVocabItem(itemId) {
+  if (!itemId) {
+    return;
+  }
+
+  try {
+    const response = await fetch(`/api/vocab/${encodeURIComponent(itemId)}`, {
+      method: "DELETE",
+    });
+    if (!response.ok) {
+      return;
+    }
+    const data = await response.json();
+    if (Array.isArray(data && data.items)) {
+      vocabItems = data.items;
+    } else {
+      vocabItems = vocabItems.filter((item) => item.id !== itemId);
+    }
+    renderVocabDrawer();
+    updatePopupSaveButton();
+  } catch (error) {
+    // Silme başarısız olursa liste korunur
+  }
+}
+
+function applySubtitleVisibility() {
+  subtitleSourceEl.hidden = !showSourceSubtitle;
+  subtitleTargetEl.hidden = !showTargetSubtitle;
+  subtitleBothHiddenEl.hidden = showSourceSubtitle || showTargetSubtitle;
+
+  toggleSourceBtn.classList.toggle("is-active", showSourceSubtitle);
+  toggleSourceBtn.setAttribute("aria-pressed", String(showSourceSubtitle));
+
+  toggleTargetBtn.classList.toggle("is-active", showTargetSubtitle);
+  toggleTargetBtn.setAttribute("aria-pressed", String(showTargetSubtitle));
+
+  if (!showSourceSubtitle) {
+    closeWordPopup();
+  }
+}
+
+function toggleSourceSubtitle() {
+  showSourceSubtitle = !showSourceSubtitle;
+  applySubtitleVisibility();
+}
+
+function toggleTargetSubtitle() {
+  showTargetSubtitle = !showTargetSubtitle;
+  applySubtitleVisibility();
+}
+
+function setPlaybackSpeed(rate) {
+  const numericRate = Number(rate);
+  if (!Number.isFinite(numericRate) || numericRate <= 0) {
+    return;
+  }
+  currentPlaybackRate = numericRate;
+  videoPlayer.playbackRate = currentPlaybackRate;
+
+  speedButtons.forEach((btn) => {
+    const isSelected = Number(btn.dataset.speed) === currentPlaybackRate;
+    btn.classList.toggle("is-active", isSelected);
+    btn.setAttribute("aria-pressed", String(isSelected));
+  });
+}
+
 function closeWordPopup() {
   wordRequestSeq += 1;
+  currentPopupEntry = null;
   wordPopupEl.hidden = true;
+  wordPopupSaveBtn.hidden = true;
   if (selectedWordEl) {
     selectedWordEl.classList.remove("is-selected");
     selectedWordEl = null;
@@ -202,7 +486,7 @@ function positionWordPopup(wordEl) {
   wordPopupEl.style.left = `${clampedCenterX}px`;
 }
 
-function showWordPopup(wordEl, displayWord, message, state = "ready") {
+function showWordPopup(wordEl, displayWord, message, state = "ready", saveEntry = null) {
   if (selectedWordEl && selectedWordEl !== wordEl) {
     selectedWordEl.classList.remove("is-selected");
   }
@@ -219,6 +503,9 @@ function showWordPopup(wordEl, displayWord, message, state = "ready") {
   } else if (state === "error") {
     wordPopupTranslationEl.classList.add("is-error");
   }
+
+  currentPopupEntry = state === "ready" ? saveEntry : null;
+  updatePopupSaveButton();
 
   wordPopupEl.hidden = false;
   positionWordPopup(wordEl);
@@ -239,6 +526,7 @@ async function handleWordClick(wordEl) {
 
   const sourceLang = sourceLangSelect.value;
   const targetLang = targetLangSelect.value;
+  const contextSentence = getCurrentContextSentence();
 
   if (sourceLang === targetLang) {
     showWordPopup(
@@ -252,7 +540,14 @@ async function handleWordClick(wordEl) {
 
   const cacheKey = `${sourceLang}:${targetLang}:${cleanedWord.toLowerCase()}`;
   if (wordTranslationCache.has(cacheKey)) {
-    showWordPopup(wordEl, cleanedWord, wordTranslationCache.get(cacheKey), "ready");
+    const cachedTranslation = wordTranslationCache.get(cacheKey);
+    showWordPopup(wordEl, cleanedWord, cachedTranslation, "ready", {
+      word: cleanedWord,
+      translation: cachedTranslation,
+      source_lang: sourceLang,
+      target_lang: targetLang,
+      context: contextSentence,
+    });
     return;
   }
 
@@ -290,7 +585,13 @@ async function handleWordClick(wordEl) {
     const displayWord = (data && data.word) || cleanedWord;
     const translated = (data && data.translation) || "Çeviri bulunamadı.";
     wordTranslationCache.set(cacheKey, translated);
-    showWordPopup(wordEl, displayWord, translated, "ready");
+    showWordPopup(wordEl, displayWord, translated, "ready", {
+      word: displayWord,
+      translation: translated,
+      source_lang: sourceLang,
+      target_lang: targetLang,
+      context: contextSentence,
+    });
   } catch (error) {
     if (requestId !== wordRequestSeq) {
       return;
@@ -507,6 +808,8 @@ function updateActiveSubtitle() {
 }
 
 function handleVideoMetadataLoaded() {
+  videoPlayer.playbackRate = currentPlaybackRate;
+
   const duration = videoPlayer.duration;
   if (Number.isFinite(duration) && duration > MAX_VIDEO_DURATION_SECONDS) {
     isVideoTooLong = true;
@@ -616,6 +919,17 @@ async function pollJobStatus(jobId) {
       return;
     }
 
+    if (status === "cancelled") {
+      stopStatusPolling();
+      setProgressPanel(false);
+      setTranscribeStatus(
+        "warning",
+        "İşlem iptal edildi. Ayarları değiştirip tekrar deneyebilirsiniz."
+      );
+      setControlsBusy(false);
+      return;
+    }
+
     if (status === "error") {
       stopStatusPolling();
       setProgressPanel(false);
@@ -644,6 +958,36 @@ async function pollJobStatus(jobId) {
   }
 }
 
+function handleCancelTranscribe() {
+  if (!isTranscribing) {
+    return;
+  }
+
+  transcribeRunSeq += 1;
+  const jobToCancel = activeJobId;
+  const controllerToAbort = uploadAbortController;
+  uploadAbortController = null;
+
+  stopStatusPolling();
+
+  if (controllerToAbort) {
+    controllerToAbort.abort();
+  }
+
+  setProgressPanel(false);
+  setControlsBusy(false);
+  setTranscribeStatus(
+    "warning",
+    "İşlem iptal edildi. Ayarları değiştirip tekrar deneyebilirsiniz."
+  );
+
+  if (jobToCancel) {
+    fetch(`/api/cancel/${encodeURIComponent(jobToCancel)}`, {
+      method: "POST",
+    }).catch(() => {});
+  }
+}
+
 async function handleTranscribe() {
   if (!selectedFile || isTranscribing || isVideoTooLong) {
     return;
@@ -665,6 +1009,10 @@ async function handleTranscribe() {
   setControlsBusy(true);
   setProgressPanel(true, 5, "Video arka uca aktarılıyor...");
 
+  const runId = ++transcribeRunSeq;
+  const controller = new AbortController();
+  uploadAbortController = controller;
+
   try {
     const formData = new FormData();
     formData.append("video", selectedFile);
@@ -675,13 +1023,28 @@ async function handleTranscribe() {
     const response = await fetch("/api/transcribe", {
       method: "POST",
       body: formData,
+      signal: controller.signal,
     });
+
+    if (uploadAbortController === controller) {
+      uploadAbortController = null;
+    }
 
     let data = null;
     try {
       data = await response.json();
     } catch (parseErr) {
       data = null;
+    }
+
+    // Yanıt işlenirken kullanıcı İptal Et'e bastıysa sunucudaki işi de iptal et
+    if (runId !== transcribeRunSeq) {
+      if (data && data.job_id) {
+        fetch(`/api/cancel/${encodeURIComponent(data.job_id)}`, {
+          method: "POST",
+        }).catch(() => {});
+      }
+      return;
     }
 
     if (!response.ok) {
@@ -700,6 +1063,15 @@ async function handleTranscribe() {
     setProgressPanel(true, 10, "Video süresi kontrol ediliyor...");
     pollJobStatus(jobId);
   } catch (error) {
+    if (uploadAbortController === controller) {
+      uploadAbortController = null;
+    }
+    if (error && error.name === "AbortError") {
+      return;
+    }
+    if (runId !== transcribeRunSeq) {
+      return;
+    }
     stopStatusPolling();
     setProgressPanel(false);
     setTranscribeStatus(
@@ -736,6 +1108,33 @@ wordPopupCloseBtn.addEventListener("click", (event) => {
   closeWordPopup();
 });
 
+wordPopupSaveBtn.addEventListener("click", (event) => {
+  event.stopPropagation();
+  handleSaveCurrentWord();
+});
+
+vocabOpenBtn.addEventListener("click", openVocabDrawer);
+vocabCloseBtn.addEventListener("click", closeVocabDrawer);
+vocabBackdropEl.addEventListener("click", closeVocabDrawer);
+
+vocabListEl.addEventListener("click", (event) => {
+  const deleteBtn = event.target.closest(".vocab-delete-btn");
+  if (!deleteBtn) {
+    return;
+  }
+  const itemId = deleteBtn.dataset.vocabId;
+  handleDeleteVocabItem(itemId);
+});
+
+toggleSourceBtn.addEventListener("click", toggleSourceSubtitle);
+toggleTargetBtn.addEventListener("click", toggleTargetSubtitle);
+
+speedButtons.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    setPlaybackSpeed(btn.dataset.speed);
+  });
+});
+
 document.addEventListener("click", (event) => {
   if (wordPopupEl.hidden) {
     return;
@@ -750,9 +1149,15 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !wordPopupEl.hidden) {
-    closeWordPopup();
-    return;
+  if (event.key === "Escape") {
+    if (vocabDrawerEl.classList.contains("is-open")) {
+      closeVocabDrawer();
+      return;
+    }
+    if (!wordPopupEl.hidden) {
+      closeWordPopup();
+      return;
+    }
   }
 
   if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -775,6 +1180,12 @@ document.addEventListener("keydown", (event) => {
       event.preventDefault();
       repeatCurrentSentence();
     }
+    return;
+  }
+
+  if (event.code === "KeyH" || event.key === "h" || event.key === "H") {
+    event.preventDefault();
+    toggleTargetSubtitle();
   }
 });
 
@@ -809,6 +1220,7 @@ sourceLangSelect.addEventListener("change", updateLanguageState);
 targetLangSelect.addEventListener("change", updateLanguageState);
 swapLangBtn.addEventListener("click", handleSwapLanguages);
 transcribeBtn.addEventListener("click", handleTranscribe);
+cancelBtn.addEventListener("click", handleCancelTranscribe);
 repeatSentenceBtn.addEventListener("click", repeatCurrentSentence);
 videoPlayer.addEventListener("timeupdate", updateActiveSubtitle);
 videoPlayer.addEventListener("seeked", updateActiveSubtitle);
@@ -821,6 +1233,10 @@ window.addEventListener("resize", () => {
 });
 
 window.addEventListener("beforeunload", () => {
+  if (uploadAbortController) {
+    uploadAbortController.abort();
+    uploadAbortController = null;
+  }
   stopStatusPolling();
   if (currentVideoUrl) {
     URL.revokeObjectURL(currentVideoUrl);
@@ -829,5 +1245,9 @@ window.addEventListener("beforeunload", () => {
 
 document.addEventListener("DOMContentLoaded", () => {
   updateLanguageState();
+  applySubtitleVisibility();
+  setPlaybackSpeed(1);
+  renderVocabDrawer();
+  fetchVocabList();
   checkHealth();
 });

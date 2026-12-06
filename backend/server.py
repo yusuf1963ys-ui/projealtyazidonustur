@@ -7,23 +7,31 @@ import threading
 from typing import Any
 import uuid
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from backend.audio import AudioExtractionError, extract_audio, get_video_duration
 from backend.transcribe import (
     DEFAULT_MODEL_SIZE,
+    TranscriptionCancelledError,
     TranscriptionError,
     normalize_model_size,
     release_models,
     transcribe_audio,
 )
 from backend.translate import (
+    TranslationCancelledError,
     TranslationError,
     clean_word,
     translate_texts,
     translate_word,
+)
+from backend.vocab import (
+    add_vocab_item,
+    delete_vocab_item,
+    export_vocab_csv_bytes,
+    load_vocab,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -38,7 +46,7 @@ jobs_lock = threading.Lock()
 
 app = FastAPI(
     title="Çift Altyazı Dil Öğrenme API",
-    version="1.1.0",
+    version="1.3.0",
 )
 
 
@@ -48,10 +56,38 @@ class WordTranslationRequest(BaseModel):
     target_lang: str
 
 
+class VocabCreateRequest(BaseModel):
+    word: str
+    translation: str
+    source_lang: str
+    target_lang: str
+    context: str = ""
+
+
+def _is_job_cancelled(job_id: str) -> bool:
+    with jobs_lock:
+        job = jobs.get(job_id)
+        return bool(job and job.get("cancelled"))
+
+
 def _update_job(job_id: str, **updates: Any) -> None:
     with jobs_lock:
-        if job_id in jobs:
-            jobs[job_id].update(updates)
+        job = jobs.get(job_id)
+        if job is None:
+            return
+        if job.get("cancelled") and not updates.get("cancelled"):
+            return
+        job.update(updates)
+
+
+def _mark_job_cancelled(job_id: str) -> None:
+    with jobs_lock:
+        job = jobs.get(job_id)
+        if job is not None:
+            job["cancelled"] = True
+            job["status"] = "cancelled"
+            job["step"] = "İşlem iptal edildi."
+            job["error"] = None
 
 
 def _cleanup_job_files(
@@ -74,7 +110,13 @@ def _run_transcription_job(
     model_size: str,
 ) -> None:
     """Video işleme hattını arka plan iş parçacığında adım adım yürütür."""
+    cancel_check = lambda: _is_job_cancelled(job_id)
+
     try:
+        if cancel_check():
+            _mark_job_cancelled(job_id)
+            return
+
         _update_job(
             job_id,
             status="processing",
@@ -82,6 +124,10 @@ def _run_transcription_job(
             step="Video süresi kontrol ediliyor...",
         )
         duration = get_video_duration(video_path)
+        if cancel_check():
+            _mark_job_cancelled(job_id)
+            return
+
         if duration > MAX_VIDEO_DURATION_SECONDS:
             _update_job(
                 job_id,
@@ -99,6 +145,9 @@ def _run_transcription_job(
             step="Videodan ses ayrıştırılıyor (FFmpeg)...",
         )
         extract_audio(video_path, wav_path)
+        if cancel_check():
+            _mark_job_cancelled(job_id)
+            return
 
         _update_job(
             job_id,
@@ -110,7 +159,11 @@ def _run_transcription_job(
             wav_path,
             source_lang=source_lang,
             model_size=model_size,
+            cancel_check=cancel_check,
         )
+        if cancel_check():
+            _mark_job_cancelled(job_id)
+            return
 
         _update_job(
             job_id,
@@ -125,8 +178,12 @@ def _run_transcription_job(
                     source_texts,
                     source_lang=source_lang,
                     target_lang=target_lang,
+                    cancel_check=cancel_check,
                 )
             except TranslationError as exc:
+                if cancel_check():
+                    _mark_job_cancelled(job_id)
+                    return
                 # Düşük RAM'li sistemlerde bellek yetmezse Whisper önbelleğini boşaltıp tekrar dene
                 if "memory" in str(exc).lower() or "alloc" in str(exc).lower():
                     release_models()
@@ -134,9 +191,14 @@ def _run_transcription_job(
                         source_texts,
                         source_lang=source_lang,
                         target_lang=target_lang,
+                        cancel_check=cancel_check,
                     )
                 else:
                     raise
+
+            if cancel_check():
+                _mark_job_cancelled(job_id)
+                return
 
             translated_segments = [
                 {
@@ -150,6 +212,10 @@ def _run_transcription_job(
         else:
             translated_segments = []
 
+        if cancel_check():
+            _mark_job_cancelled(job_id)
+            return
+
         _update_job(
             job_id,
             status="done",
@@ -158,18 +224,26 @@ def _run_transcription_job(
             segments=translated_segments,
             error=None,
         )
+    except (TranscriptionCancelledError, TranslationCancelledError):
+        _mark_job_cancelled(job_id)
     except (AudioExtractionError, TranscriptionError, TranslationError) as exc:
-        _update_job(
-            job_id,
-            status="error",
-            error=str(exc),
-        )
+        if cancel_check():
+            _mark_job_cancelled(job_id)
+        else:
+            _update_job(
+                job_id,
+                status="error",
+                error=str(exc),
+            )
     except Exception as exc:
-        _update_job(
-            job_id,
-            status="error",
-            error=f"Altyazı ve çeviri oluşturulurken beklenmeyen bir hata oluştu: {exc}",
-        )
+        if cancel_check():
+            _mark_job_cancelled(job_id)
+        else:
+            _update_job(
+                job_id,
+                status="error",
+                error=f"Altyazı ve çeviri oluşturulurken beklenmeyen bir hata oluştu: {exc}",
+            )
     finally:
         _cleanup_job_files(request_temp_dir, video_path, wav_path)
 
@@ -259,6 +333,7 @@ def create_transcription(
             "step": "Video süresi kontrol ediliyor...",
             "segments": [],
             "error": None,
+            "cancelled": False,
         }
 
     worker = threading.Thread(
@@ -296,6 +371,29 @@ def get_job_status(job_id: str) -> dict[str, Any]:
             "step": job["step"],
             "segments": job["segments"],
             "error": job["error"],
+            "cancelled": job["cancelled"],
+        }
+
+
+@app.post("/api/cancel/{job_id}")
+def cancel_job(job_id: str) -> dict[str, Any]:
+    """Arka planda çalışan ilgili altyazı/çeviri işini iptal eder."""
+    with jobs_lock:
+        job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Belirtilen işlem kaydı bulunamadı.",
+            )
+        if job["status"] == "processing":
+            job["cancelled"] = True
+            job["status"] = "cancelled"
+            job["step"] = "İşlem iptal edildi."
+            job["error"] = None
+        return {
+            "job_id": job_id,
+            "status": job["status"],
+            "cancelled": job["cancelled"],
         }
 
 
@@ -347,6 +445,76 @@ def create_word_translation(payload: WordTranslationRequest) -> dict[str, str]:
             status_code=500,
             detail=f"Kelime çevrilirken beklenmeyen bir hata oluştu: {exc}",
         ) from exc
+
+
+@app.get("/api/vocab")
+def list_vocab() -> list[dict[str, str]]:
+    """Kelime defterindeki tüm kayıtları liste olarak döndürür."""
+    return load_vocab()
+
+
+@app.post("/api/vocab")
+def create_vocab_item(payload: VocabCreateRequest) -> dict[str, Any]:
+    """Kelime defterine yeni bir kayıt ekler (aynı kelime + dil çiftini tekrarlamaz)."""
+    cleaned_word = clean_word(payload.word) or (payload.word or "").strip()
+    cleaned_translation = (payload.translation or "").strip()
+    normalized_source = (payload.source_lang or "").strip().lower()
+    normalized_target = (payload.target_lang or "").strip().lower()
+
+    if not cleaned_word or not cleaned_translation:
+        raise HTTPException(
+            status_code=400,
+            detail="Kelime ve çeviri alanları boş olamaz.",
+        )
+
+    if normalized_source not in SUPPORTED_LANGUAGES or normalized_target not in SUPPORTED_LANGUAGES:
+        raise HTTPException(
+            status_code=400,
+            detail="Geçersiz kaynak veya hedef dil kodu.",
+        )
+
+    item, added, items = add_vocab_item(
+        word=cleaned_word,
+        translation=cleaned_translation,
+        source_lang=normalized_source,
+        target_lang=normalized_target,
+        context=payload.context,
+    )
+    return {
+        "item": item,
+        "added": added,
+        "items": items,
+    }
+
+
+@app.get("/api/vocab/export")
+def export_vocab_csv() -> Response:
+    """Kelime defterini UTF-8 BOM (utf-8-sig) CSV dosyası olarak indirilebilir döndürür."""
+    csv_bytes = export_vocab_csv_bytes()
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="kelime_defterim.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.delete("/api/vocab/{item_id}")
+def remove_vocab_item(item_id: str) -> dict[str, Any]:
+    """Verilen kimliğe sahip kelime kaydını defterden siler."""
+    deleted, items = delete_vocab_item(item_id)
+    if not deleted:
+        raise HTTPException(
+            status_code=404,
+            detail="Silinecek kelime kaydı bulunamadı.",
+        )
+    return {
+        "deleted": True,
+        "id": item_id,
+        "items": items,
+    }
 
 
 app.mount(

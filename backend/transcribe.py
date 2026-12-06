@@ -8,7 +8,7 @@ import gc
 from pathlib import Path
 import re
 import threading
-from typing import Any
+from typing import Any, Callable
 
 import ctranslate2
 from faster_whisper import WhisperModel
@@ -25,11 +25,15 @@ BREAK_PUNCTUATION = (".", ",", "?", "!", ";", ":", "…")
 TRAILING_WRAPPERS = "\"'”’»)]}"
 
 _model_lock = threading.Lock()
-_model_cache: dict[tuple[str, str, str], WhisperModel] = {}
+_model_cache: dict[str, WhisperModel] = {}
 
 
 class TranscriptionError(RuntimeError):
     """Altyazı (transkripsiyon) işlemi sırasında oluşan hataları temsil eder."""
+
+
+class TranscriptionCancelledError(RuntimeError):
+    """Altyazı işlemi kullanıcı tarafından iptal edildiğinde fırlatılır."""
 
 
 def normalize_model_size(model_size: str | None) -> str:
@@ -40,65 +44,60 @@ def normalize_model_size(model_size: str | None) -> str:
     return DEFAULT_MODEL_SIZE
 
 
-def _detect_device_and_compute_type() -> tuple[str, str]:
-    """CUDA destekliyorsa GPU, aksi halde CPU int8 yapılandırmasını seçer."""
+def _detect_device() -> str:
+    """CUDA destekliyorsa 'cuda', aksi halde 'cpu' döndürür."""
     try:
         if ctranslate2.get_cuda_device_count() > 0:
-            return "cuda", "float16"
+            return "cuda"
     except Exception:
         pass
-    return "cpu", "int8"
+    return "cpu"
 
 
-def _evict_other_models_locked(keep_key: tuple[str, str, str]) -> None:
-    """Farklı bir model seçildiğinde RAM tasarrufu için önceki önbellek girdilerini boşaltır."""
-    keys_to_remove = [key for key in _model_cache if key != keep_key]
-    if not keys_to_remove:
+def _clear_cache_locked() -> None:
+    """Önbellekteki eski modeli bellekten boşaltıp çöp toplayıcıyı çalıştırır."""
+    if not _model_cache:
         return
 
-    for key in keys_to_remove:
-        model = _model_cache.pop(key, None)
+    for model in _model_cache.values():
         inner = getattr(model, "model", None)
         if inner is not None and hasattr(inner, "unload_model"):
             try:
                 inner.unload_model()
             except Exception:
                 pass
+    _model_cache.clear()
     gc.collect()
 
 
 def _get_model(model_size: str = DEFAULT_MODEL_SIZE) -> WhisperModel:
-    """Whisper modelini modül düzeyinde önbelleğe alarak yükler."""
+    """Yalnızca en son kullanılan tek modeli önbellekte tutarak int8 ile yükler."""
     safe_size = normalize_model_size(model_size)
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    device, compute_type = _detect_device_and_compute_type()
-    cache_key = (safe_size, device, compute_type)
 
     with _model_lock:
-        if cache_key in _model_cache:
-            return _model_cache[cache_key]
+        if safe_size in _model_cache:
+            return _model_cache[safe_size]
 
-        _evict_other_models_locked(cache_key)
+        # Farklı bir model istendiğinde önce eski modeli tamamen bellekten boşalt
+        _clear_cache_locked()
 
+        device = _detect_device()
         try:
             model_kwargs: dict[str, Any] = {
                 "device": device,
-                "compute_type": compute_type,
+                "compute_type": "int8",
                 "download_root": str(MODELS_DIR),
             }
             if device == "cpu":
                 model_kwargs["cpu_threads"] = 2
 
             model = WhisperModel(safe_size, **model_kwargs)
-            _model_cache[cache_key] = model
+            _model_cache[safe_size] = model
             return model
         except Exception as exc:
             # CUDA kitaplıkları eksikse otomatik olarak CPU int8 moduna düş.
             if device != "cpu":
-                fallback_key = (safe_size, "cpu", "int8")
-                if fallback_key in _model_cache:
-                    return _model_cache[fallback_key]
-                _evict_other_models_locked(fallback_key)
                 try:
                     model = WhisperModel(
                         safe_size,
@@ -107,7 +106,7 @@ def _get_model(model_size: str = DEFAULT_MODEL_SIZE) -> WhisperModel:
                         cpu_threads=2,
                         download_root=str(MODELS_DIR),
                     )
-                    _model_cache[fallback_key] = model
+                    _model_cache[safe_size] = model
                     return model
                 except Exception as fallback_exc:
                     raise TranscriptionError(
@@ -118,17 +117,9 @@ def _get_model(model_size: str = DEFAULT_MODEL_SIZE) -> WhisperModel:
 
 
 def release_models() -> None:
-    """Önbellekteki Whisper modellerini bellekten boşaltır."""
+    """Önbellekteki Whisper modelini bellekten boşaltır."""
     with _model_lock:
-        for model in _model_cache.values():
-            inner = getattr(model, "model", None)
-            if inner is not None and hasattr(inner, "unload_model"):
-                try:
-                    inner.unload_model()
-                except Exception:
-                    pass
-        _model_cache.clear()
-    gc.collect()
+        _clear_cache_locked()
 
 
 def _join_word_tokens(words: list[Any]) -> str:
@@ -206,15 +197,22 @@ def transcribe_audio(
     wav_path: str | Path,
     source_lang: str,
     model_size: str = DEFAULT_MODEL_SIZE,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Verilen WAV dosyasını faster-whisper ile yazıya döküp kısa segment listesi döndürür."""
     audio_path = Path(wav_path)
     if not audio_path.exists():
         raise TranscriptionError("Altyazı çıkarılacak WAV ses dosyası bulunamadı.")
 
+    if cancel_check and cancel_check():
+        raise TranscriptionCancelledError("İşlem kullanıcı tarafından iptal edildi.")
+
     lang_code = (source_lang or "").strip().lower() or None
     safe_model_size = normalize_model_size(model_size)
     model = _get_model(model_size=safe_model_size)
+
+    if cancel_check and cancel_check():
+        raise TranscriptionCancelledError("İşlem kullanıcı tarafından iptal edildi.")
 
     try:
         raw_segments, _info = model.transcribe(
@@ -225,9 +223,11 @@ def transcribe_audio(
         )
         segments: list[dict[str, Any]] = []
         for segment in raw_segments:
+            if cancel_check and cancel_check():
+                raise TranscriptionCancelledError("İşlem kullanıcı tarafından iptal edildi.")
             segments.extend(_split_segment_into_readable_chunks(segment))
         return segments
-    except TranscriptionError:
+    except (TranscriptionError, TranscriptionCancelledError):
         raise
     except Exception as exc:
         raise TranscriptionError(

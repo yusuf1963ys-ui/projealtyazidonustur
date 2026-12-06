@@ -4,6 +4,7 @@ import gc
 import os
 import re
 import threading
+from typing import Callable
 
 os.environ.setdefault("MKL_NUM_THREADS", "2")
 os.environ.setdefault("OMP_NUM_THREADS", "2")
@@ -34,6 +35,10 @@ _package_lock = threading.Lock()
 
 class TranslationError(RuntimeError):
     """Çeviri veya dil paketi kurulumu sırasında oluşan hataları temsil eder."""
+
+
+class TranslationCancelledError(RuntimeError):
+    """Çeviri işlemi kullanıcı tarafından iptal edildiğinde fırlatılır."""
 
 
 def _require_argos() -> None:
@@ -165,8 +170,15 @@ def ensure_language_packages(source_lang: str, target_lang: str) -> list:
         )
 
 
-def _translate_with_package(pkg, texts: list[str]) -> list[str]:
+def _translate_with_package(
+    pkg,
+    texts: list[str],
+    cancel_check: Callable[[], bool] | None = None,
+) -> list[str]:
     """Tek bir Argos paketini düşük bellekli int8 CTranslate2 ile çalıştırıp bellekten boşaltır."""
+    if cancel_check and cancel_check():
+        raise TranslationCancelledError("İşlem kullanıcı tarafından iptal edildi.")
+
     model_path = str(pkg.package_path / "model")
     translator = ctranslate2.Translator(
         model_path,
@@ -182,6 +194,8 @@ def _translate_with_package(pkg, texts: list[str]) -> list[str]:
         tokenized_inputs: list[list[str]] = []
 
         for idx, text in enumerate(texts):
+            if cancel_check and cancel_check():
+                raise TranslationCancelledError("İşlem kullanıcı tarafından iptal edildi.")
             cleaned = (text or "").strip()
             if not cleaned:
                 continue
@@ -194,6 +208,9 @@ def _translate_with_package(pkg, texts: list[str]) -> list[str]:
         target_prefix_token = getattr(pkg, "target_prefix", "") or ""
 
         for start in range(0, len(tokenized_inputs), TRANSLATE_BATCH_SIZE):
+            if cancel_check and cancel_check():
+                raise TranslationCancelledError("İşlem kullanıcı tarafından iptal edildi.")
+
             batch_tokens = tokenized_inputs[start : start + TRANSLATE_BATCH_SIZE]
             batch_indices = non_empty_indices[start : start + TRANSLATE_BATCH_SIZE]
             target_prefix = (
@@ -234,10 +251,14 @@ def translate_texts(
     texts: list[str],
     source_lang: str,
     target_lang: str,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> list[str]:
     """Verilen metin listesini source_lang dilinden target_lang diline çevirir."""
     if not texts:
         return []
+
+    if cancel_check and cancel_check():
+        raise TranslationCancelledError("İşlem kullanıcı tarafından iptal edildi.")
 
     packages = ensure_language_packages(source_lang, target_lang)
     if not packages:
@@ -247,9 +268,15 @@ def translate_texts(
     try:
         # Pivot çeviride iki modeli aynı anda RAM'de tutmamak için paketleri sırayla çalıştır
         for pkg in packages:
-            current_texts = _translate_with_package(pkg, current_texts)
+            if cancel_check and cancel_check():
+                raise TranslationCancelledError("İşlem kullanıcı tarafından iptal edildi.")
+            current_texts = _translate_with_package(
+                pkg,
+                current_texts,
+                cancel_check=cancel_check,
+            )
         return current_texts
-    except TranslationError:
+    except (TranslationError, TranslationCancelledError):
         raise
     except Exception as exc:
         raise TranslationError(

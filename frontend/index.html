@@ -80,6 +80,15 @@
 
       <div class="top-bar-right">
         <button
+          id="vocab-open-btn"
+          class="btn-vocab"
+          type="button"
+          title="Kayıtlı kelime defterini aç"
+        >
+          Kelime Defterim (<span id="vocab-count">0</span>)
+        </button>
+
+        <button
           id="health-badge"
           class="health-badge status-loading"
           type="button"
@@ -107,7 +116,12 @@
           <span class="spinner" aria-hidden="true"></span>
           <span id="progress-step" class="progress-step">İşlem hazırlanıyor...</span>
         </div>
-        <span id="progress-percent" class="progress-percent">0%</span>
+        <div class="progress-actions">
+          <span id="progress-percent" class="progress-percent">0%</span>
+          <button id="cancel-btn" class="btn-cancel" type="button">
+            İptal Et
+          </button>
+        </div>
       </div>
       <div
         class="progress-track"
@@ -163,10 +177,19 @@
             </button>
           </div>
           <p id="word-popup-translation" class="word-popup-translation"></p>
+          <div class="word-popup-footer">
+            <button id="word-popup-save" class="btn-save-vocab" type="button" hidden>
+              Deftere Kaydet
+            </button>
+          </div>
         </div>
 
         <div class="subtitle-header">
-          <span class="subtitle-tag">Çift Altyazı Alanı</span>
+          <div class="subtitle-meta">
+            <span class="subtitle-tag">Çift Altyazı Alanı</span>
+            <span id="subtitle-pair" class="subtitle-pair">İngilizce → Türkçe</span>
+          </div>
+
           <div class="subtitle-controls">
             <button
               id="repeat-sentence-btn"
@@ -177,7 +200,39 @@
             >
               ↻ Cümleyi Tekrarla <kbd class="kbd-hint">R</kbd>
             </button>
-            <span id="subtitle-pair" class="subtitle-pair">İngilizce → Türkçe</span>
+
+            <div class="control-group" role="group" aria-label="Altyazı görünürlüğü">
+              <button
+                id="toggle-source-btn"
+                class="btn-toggle is-active"
+                type="button"
+                aria-pressed="true"
+                title="Orijinal altyazı satırını gizle/göster"
+              >
+                Orijinal
+              </button>
+              <button
+                id="toggle-target-btn"
+                class="btn-toggle is-active"
+                type="button"
+                aria-pressed="true"
+                title="Çeviri satırını gizle/göster (Kısayol: H)"
+              >
+                Çeviri <kbd class="kbd-hint">H</kbd>
+              </button>
+            </div>
+
+            <div class="speed-group" role="group" aria-label="Oynatma hızı">
+              <button class="btn-speed" type="button" data-speed="0.75" aria-pressed="false">
+                0.75x
+              </button>
+              <button class="btn-speed is-active" type="button" data-speed="1" aria-pressed="true">
+                1x
+              </button>
+              <button class="btn-speed" type="button" data-speed="1.25" aria-pressed="false">
+                1.25x
+              </button>
+            </div>
           </div>
         </div>
         <div class="subtitle-lines">
@@ -187,10 +242,45 @@
           <p id="subtitle-target" class="subtitle-line subtitle-line-target subtitle-placeholder">
             Çeviri satırı burada görünecek
           </p>
+          <p id="subtitle-both-hidden" class="subtitle-hidden-hint" hidden>
+            Altyazılar gizlendi (Orijinal veya Çeviri butonlarıyla tekrar açabilirsiniz)
+          </p>
         </div>
       </section>
     </main>
   </div>
+
+  <div id="vocab-backdrop" class="vocab-backdrop" hidden></div>
+  <aside id="vocab-drawer" class="vocab-drawer" aria-label="Kelime Defterim" aria-hidden="true">
+    <div class="vocab-drawer-header">
+      <div class="vocab-drawer-title-wrap">
+        <h2 class="vocab-drawer-title">Kelime Defterim</h2>
+        <span id="vocab-drawer-count" class="vocab-drawer-count">0</span>
+      </div>
+      <div class="vocab-drawer-actions">
+        <a
+          id="vocab-export-btn"
+          class="btn-export"
+          href="/api/vocab/export"
+          download="kelime_defterim.csv"
+          title="Kelime defterini UTF-8 CSV olarak indir"
+        >
+          CSV İndir
+        </a>
+        <button
+          id="vocab-close-btn"
+          class="vocab-close-btn"
+          type="button"
+          title="Paneli Kapat"
+          aria-label="Paneli Kapat"
+        >
+          ×
+        </button>
+      </div>
+    </div>
+
+    <div id="vocab-list" class="vocab-list"></div>
+  </aside>
 
   <script src="/app.js"></script>
 </body>

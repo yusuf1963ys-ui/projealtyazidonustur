@@ -257,6 +257,50 @@ body {
   cursor: not-allowed;
 }
 
+.music-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background-color: var(--bg);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.music-mode-toggle input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.music-mode-toggle:hover:not(:has(input:disabled)) {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.music-mode-toggle:has(input:checked) {
+  background-color: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: var(--accent);
+}
+
+.music-mode-toggle:has(input:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.music-mode-toggle input:disabled {
+  cursor: not-allowed;
+}
+
 .btn-swap {
   display: inline-flex;
   align-items: center;

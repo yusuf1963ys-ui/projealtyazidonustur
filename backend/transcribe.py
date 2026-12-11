@@ -16,7 +16,7 @@ from faster_whisper import WhisperModel
 BASE_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = BASE_DIR / "models"
 
-ALLOWED_MODEL_SIZES = {"base", "small", "medium"}
+ALLOWED_MODEL_SIZES = {"base", "small"}
 DEFAULT_MODEL_SIZE = "small"
 
 MAX_UNPUNCTUATED_WORDS = 25
@@ -248,6 +248,7 @@ def _run_with_model(
     audio_path: Path,
     lang_code: str | None,
     model_size: str,
+    music_mode: bool = False,
     cancel_check: Callable[[], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Belirtilen model boyutuyla transkripsiyonu çalıştırır."""
@@ -259,12 +260,22 @@ def _run_with_model(
     if cancel_check and cancel_check():
         raise TranscriptionCancelledError("İşlem kullanıcı tarafından iptal edildi.")
 
-    raw_segments, _info = model.transcribe(
-        str(audio_path),
-        language=lang_code,
-        vad_filter=True,
-        word_timestamps=True,
-    )
+    transcribe_kwargs: dict[str, Any] = {
+        "language": lang_code,
+        "word_timestamps": True,
+    }
+    if music_mode:
+        transcribe_kwargs.update(
+            {
+                "vad_filter": False,
+                "condition_on_previous_text": False,
+                "no_speech_threshold": 0.8,
+            }
+        )
+    else:
+        transcribe_kwargs["vad_filter"] = True
+
+    raw_segments, _info = model.transcribe(str(audio_path), **transcribe_kwargs)
     segments: list[dict[str, Any]] = []
     for segment in raw_segments:
         if cancel_check and cancel_check():
@@ -277,6 +288,7 @@ def transcribe_audio(
     wav_path: str | Path,
     source_lang: str,
     model_size: str = DEFAULT_MODEL_SIZE,
+    music_mode: bool = False,
     cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Verilen WAV dosyasını yazıya döker; (segmentler, uyarı_notu) ikilisini döndürür."""
@@ -295,39 +307,15 @@ def transcribe_audio(
             audio_path=audio_path,
             lang_code=lang_code,
             model_size=safe_model_size,
+            music_mode=music_mode,
             cancel_check=cancel_check,
         )
         return segments, None
     except TranscriptionCancelledError:
         raise
+    except TranscriptionError:
+        raise
     except Exception as exc:
-        # medium modelinde bellek yetersizliği oluşursa otomatik olarak small modele düş
-        if safe_model_size == "medium" and _is_memory_error(exc):
-            if cancel_check and cancel_check():
-                raise TranscriptionCancelledError(
-                    "İşlem kullanıcı tarafından iptal edildi."
-                ) from exc
-
-            unload_model()
-            try:
-                fallback_segments = _run_with_model(
-                    audio_path=audio_path,
-                    lang_code=lang_code,
-                    model_size="small",
-                    cancel_check=cancel_check,
-                )
-                return fallback_segments, MEDIUM_FALLBACK_NOTICE
-            except TranscriptionCancelledError:
-                raise
-            except TranscriptionError:
-                raise
-            except Exception as fallback_exc:
-                raise TranscriptionError(
-                    f"Dengeli (small) model ile yedek transkripsiyon başarısız oldu: {fallback_exc}"
-                ) from fallback_exc
-
-        if isinstance(exc, TranscriptionError):
-            raise
         raise TranscriptionError(
             f"Ses yazıya dönüştürülürken hata oluştu: {exc}"
         ) from exc

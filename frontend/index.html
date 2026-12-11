@@ -62,11 +62,19 @@
         <div class="lang-group">
           <label for="model-size" class="lang-label">Kalite</label>
           <select id="model-size" class="lang-select" aria-label="Altyazı Kalitesi">
-            <option value="base" selected>Hızlı (base)</option>
-            <option value="small">Dengeli (small)</option>
-            <option value="medium">Yüksek (medium - yüksek RAM)</option>
+            <option value="base">Hızlı (base)</option>
+            <option value="small" selected>Dengeli (small)</option>
           </select>
         </div>
+
+        <label
+          class="music-mode-toggle"
+          for="music-mode"
+          title="Şarkı klipleri ve fon müzikli videolar için"
+        >
+          <input id="music-mode" type="checkbox" />
+          <span>Müzik Modu</span>
+        </label>
 
         <button
           id="transcribe-btn"

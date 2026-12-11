@@ -101,7 +101,14 @@ def get_video_duration(video_path: str | Path) -> float:
     return duration
 
 
-def extract_audio(video_path: str | Path, output_wav_path: str | Path) -> Path:
+MUSIC_MODE_FILTER = "highpass=f=200,lowpass=f=3500,dynaudnorm"
+
+
+def extract_audio(
+    video_path: str | Path,
+    output_wav_path: str | Path,
+    music_mode: bool = False,
+) -> Path:
     """Verilen video dosyasından 16kHz mono PCM WAV ses dosyası üretir."""
     ffmpeg_bin = _find_binary("ffmpeg")
     if not ffmpeg_bin:
@@ -123,14 +130,21 @@ def extract_audio(video_path: str | Path, output_wav_path: str | Path) -> Path:
         "-i",
         str(source_path),
         "-vn",
-        "-acodec",
-        "pcm_s16le",
-        "-ar",
-        "16000",
-        "-ac",
-        "1",
-        str(target_path),
     ]
+    if music_mode:
+        command.extend(["-af", MUSIC_MODE_FILTER])
+
+    command.extend(
+        [
+            "-acodec",
+            "pcm_s16le",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            str(target_path),
+        ]
+    )
 
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

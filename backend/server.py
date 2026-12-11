@@ -46,7 +46,7 @@ jobs_lock = threading.Lock()
 
 app = FastAPI(
     title="Çift Altyazı Dil Öğrenme API",
-    version="1.3.1",
+    version="1.4.0",
 )
 
 
@@ -108,6 +108,7 @@ def _run_transcription_job(
     source_lang: str,
     target_lang: str,
     model_size: str,
+    music_mode: bool,
 ) -> None:
     """Video işleme hattını arka plan iş parçacığında adım adım yürütür."""
     cancel_check = lambda: _is_job_cancelled(job_id)
@@ -138,34 +139,42 @@ def _run_transcription_job(
             )
             return
 
+        ffmpeg_step = (
+            "Videodan ses ayrıştırılıyor (FFmpeg · Müzik Modu)..."
+            if music_mode
+            else "Videodan ses ayrıştırılıyor (FFmpeg)..."
+        )
         _update_job(
             job_id,
             status="processing",
             progress=25,
-            step="Videodan ses ayrıştırılıyor (FFmpeg)...",
+            step=ffmpeg_step,
         )
-        extract_audio(video_path, wav_path)
+        extract_audio(video_path, wav_path, music_mode=music_mode)
         if cancel_check():
             _mark_job_cancelled(job_id)
             return
 
+        whisper_step = (
+            f"Şarkı sözleri metne dönüştürülüyor (faster-whisper · {model_size} · Müzik Modu)..."
+            if music_mode
+            else f"Konuşmalar metne dönüştürülüyor (faster-whisper · {model_size})..."
+        )
         _update_job(
             job_id,
             status="processing",
             progress=55,
-            step=f"Konuşmalar metne dönüştürülüyor (faster-whisper · {model_size})...",
+            step=whisper_step,
         )
         segments, transcribe_notice = transcribe_audio(
             wav_path,
             source_lang=source_lang,
             model_size=model_size,
+            music_mode=music_mode,
             cancel_check=cancel_check,
         )
         if transcribe_notice:
             _update_job(job_id, notice=transcribe_notice)
-
-        if model_size == "medium":
-            unload_model()
 
         if cancel_check():
             _mark_job_cancelled(job_id)
@@ -269,6 +278,7 @@ def create_transcription(
     source_lang: str = Form("en"),
     target_lang: str = Form("tr"),
     model_size: str = Form(DEFAULT_MODEL_SIZE),
+    music_mode: bool = Form(False),
 ) -> dict[str, str]:
     """Videoyu geçici dosyaya kaydeder, arka plan görevini başlatır ve job_id döndürür."""
     normalized_source = (source_lang or "").strip().lower()
@@ -353,6 +363,7 @@ def create_transcription(
             normalized_source,
             normalized_target,
             normalized_model_size,
+            bool(music_mode),
         ),
         name=f"transcribe-{job_id[:8]}",
         daemon=True,

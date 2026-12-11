@@ -6,6 +6,7 @@ const playerPlaceholder = document.getElementById("player-placeholder");
 const sourceLangSelect = document.getElementById("source-lang");
 const targetLangSelect = document.getElementById("target-lang");
 const modelSizeSelect = document.getElementById("model-size");
+const musicModeCheckbox = document.getElementById("music-mode");
 const swapLangBtn = document.getElementById("swap-lang-btn");
 const transcribeBtn = document.getElementById("transcribe-btn");
 const langWarningEl = document.getElementById("lang-warning");
@@ -159,6 +160,7 @@ function setControlsBusy(busy) {
   sourceLangSelect.disabled = busy;
   targetLangSelect.disabled = busy;
   modelSizeSelect.disabled = busy;
+  musicModeCheckbox.disabled = busy;
   swapLangBtn.disabled = busy;
   videoInput.disabled = busy;
   updateRepeatButtonState();
@@ -1032,6 +1034,7 @@ async function handleTranscribe() {
     formData.append("source_lang", sourceLangSelect.value);
     formData.append("target_lang", targetLangSelect.value);
     formData.append("model_size", modelSizeSelect.value);
+    formData.append("music_mode", musicModeCheckbox.checked ? "true" : "false");
 
     const response = await fetch("/api/transcribe", {
       method: "POST",

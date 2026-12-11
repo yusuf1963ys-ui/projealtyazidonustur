@@ -4,3 +4,4 @@ pywebview
 faster-whisper
 python-multipart
 argostranslate
+deep-translator

@@ -1,29 +1,10 @@
-"""Argos Translate ile düşük bellekli yerel çift yönlü cümle ve kelime çevirisi modülü."""
+"""deep-translator (birincil) ve tembel yüklemeli Argos Translate (çevrimdışı yedek) çeviri modülü."""
 
 import gc
 import os
 import re
 import threading
 from typing import Callable
-
-os.environ.setdefault("MKL_NUM_THREADS", "2")
-os.environ.setdefault("OMP_NUM_THREADS", "2")
-os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
-os.environ.setdefault("ARGOS_COMPUTE_TYPE", "int8")
-os.environ.setdefault("ARGOS_INTRA_THREADS", "2")
-os.environ.setdefault("ARGOS_INTER_THREADS", "1")
-os.environ.setdefault("ARGOS_BATCH_SIZE", "8")
-os.environ.setdefault("ARGOS_BEAM_SIZE", "2")
-
-import ctranslate2
-
-try:
-    import argostranslate.package
-
-    _ARGOS_IMPORT_ERROR: Exception | None = None
-except ImportError as exc:
-    argostranslate = None  # type: ignore[assignment]
-    _ARGOS_IMPORT_ERROR = exc
 
 PIVOT_LANG = "en"
 TRANSLATE_BATCH_SIZE = 8
@@ -41,20 +22,35 @@ class TranslationCancelledError(RuntimeError):
     """Çeviri işlemi kullanıcı tarafından iptal edildiğinde fırlatılır."""
 
 
-def _require_argos() -> None:
-    if _ARGOS_IMPORT_ERROR is not None or argostranslate is None:
-        raise TranslationError(
-            "Argos Translate paketi yüklü değil. Lütfen 'pip install -r requirements.txt' "
-            "komutunu çalıştırın."
-        )
-
-
 def _normalize_lang(lang_code: str) -> str:
     return (lang_code or "").strip().lower()
 
 
-def _find_installed_package(from_code: str, to_code: str):
-    installed = argostranslate.package.get_installed_packages()
+def _import_argos_dependencies():
+    """argostranslate ve ctranslate2 kütüphanelerini yalnızca yedek gerektiğinde yükler."""
+    os.environ.setdefault("MKL_NUM_THREADS", "2")
+    os.environ.setdefault("OMP_NUM_THREADS", "2")
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
+    os.environ.setdefault("ARGOS_COMPUTE_TYPE", "int8")
+    os.environ.setdefault("ARGOS_INTRA_THREADS", "2")
+    os.environ.setdefault("ARGOS_INTER_THREADS", "1")
+    os.environ.setdefault("ARGOS_BATCH_SIZE", "8")
+    os.environ.setdefault("ARGOS_BEAM_SIZE", "2")
+
+    try:
+        import argostranslate.package as argos_package
+        import ctranslate2
+    except ImportError as exc:
+        raise TranslationError(
+            "Çevrimdışı yedek motoru (argostranslate) yüklü değil. "
+            "Lütfen 'pip install -r requirements.txt' komutunu çalıştırın."
+        ) from exc
+
+    return argos_package, ctranslate2
+
+
+def _find_installed_package(argos_package, from_code: str, to_code: str):
+    installed = argos_package.get_installed_packages()
     return next(
         (
             pkg
@@ -67,13 +63,14 @@ def _find_installed_package(from_code: str, to_code: str):
     )
 
 
-def _is_pair_installed(from_code: str, to_code: str) -> bool:
-    return _find_installed_package(from_code, to_code) is not None
-
-
-def _install_pair(available_packages: list, from_code: str, to_code: str) -> None:
-    """Belirtilen dil çifti için paketi indirip kurar."""
-    if _is_pair_installed(from_code, to_code):
+def _install_pair(
+    argos_package,
+    available_packages: list,
+    from_code: str,
+    to_code: str,
+) -> None:
+    """Belirtilen dil çifti için Argos paketini indirip kurar."""
+    if _find_installed_package(argos_package, from_code, to_code) is not None:
         return
 
     match = next(
@@ -93,7 +90,7 @@ def _install_pair(available_packages: list, from_code: str, to_code: str) -> Non
 
     try:
         download_path = match.download()
-        argostranslate.package.install_from_path(download_path)
+        argos_package.install_from_path(download_path)
     except Exception as exc:
         raise TranslationError(
             f"'{from_code} -> {to_code}' dil paketi indirilemedi veya kurulamadı. "
@@ -101,10 +98,8 @@ def _install_pair(available_packages: list, from_code: str, to_code: str) -> Non
         ) from exc
 
 
-def ensure_language_packages(source_lang: str, target_lang: str) -> list:
-    """Gerekli doğrudan veya İngilizce pivotlu dil paketlerini kurar ve sırayla döndürür."""
-    _require_argos()
-
+def _ensure_argos_packages(argos_package, source_lang: str, target_lang: str) -> list:
+    """Gerekli doğrudan veya İngilizce pivotlu Argos paketlerini bulur/kurar."""
     source = _normalize_lang(source_lang)
     target = _normalize_lang(target_lang)
 
@@ -115,23 +110,23 @@ def ensure_language_packages(source_lang: str, target_lang: str) -> list:
         return []
 
     with _package_lock:
-        direct_pkg = _find_installed_package(source, target)
+        direct_pkg = _find_installed_package(argos_package, source, target)
         if direct_pkg is not None:
             return [direct_pkg]
 
         if source != PIVOT_LANG and target != PIVOT_LANG:
-            first_pkg = _find_installed_package(source, PIVOT_LANG)
-            second_pkg = _find_installed_package(PIVOT_LANG, target)
+            first_pkg = _find_installed_package(argos_package, source, PIVOT_LANG)
+            second_pkg = _find_installed_package(argos_package, PIVOT_LANG, target)
             if first_pkg is not None and second_pkg is not None:
                 return [first_pkg, second_pkg]
 
         try:
-            argostranslate.package.update_package_index()
-            available_packages = argostranslate.package.get_available_packages()
+            argos_package.update_package_index()
+            available_packages = argos_package.get_available_packages()
         except Exception as exc:
             raise TranslationError(
-                "Argos Translate paket listesi alınamadı. İlk kurulum için internet "
-                f"bağlantısı gereklidir. (Detay: {exc})"
+                "İnternet çevirisi başarısız oldu ve çevrimdışı Argos dil paketi "
+                f"henüz kurulu değil. (Detay: {exc})"
             ) from exc
 
         direct_available = next(
@@ -146,8 +141,8 @@ def ensure_language_packages(source_lang: str, target_lang: str) -> list:
         )
 
         if direct_available is not None:
-            _install_pair(available_packages, source, target)
-            installed_pkg = _find_installed_package(source, target)
+            _install_pair(argos_package, available_packages, source, target)
+            installed_pkg = _find_installed_package(argos_package, source, target)
             if installed_pkg is None:
                 raise TranslationError(
                     f"'{source} -> {target}' dil paketi kuruldu ancak yüklenemedi."
@@ -155,10 +150,10 @@ def ensure_language_packages(source_lang: str, target_lang: str) -> list:
             return [installed_pkg]
 
         if source != PIVOT_LANG and target != PIVOT_LANG:
-            _install_pair(available_packages, source, PIVOT_LANG)
-            _install_pair(available_packages, PIVOT_LANG, target)
-            first_pkg = _find_installed_package(source, PIVOT_LANG)
-            second_pkg = _find_installed_package(PIVOT_LANG, target)
+            _install_pair(argos_package, available_packages, source, PIVOT_LANG)
+            _install_pair(argos_package, available_packages, PIVOT_LANG, target)
+            first_pkg = _find_installed_package(argos_package, source, PIVOT_LANG)
+            second_pkg = _find_installed_package(argos_package, PIVOT_LANG, target)
             if first_pkg is None or second_pkg is None:
                 raise TranslationError(
                     f"'{source} -> {target}' ara çeviri paketleri kuruldu ancak yüklenemedi."
@@ -170,7 +165,8 @@ def ensure_language_packages(source_lang: str, target_lang: str) -> list:
         )
 
 
-def _translate_with_package(
+def _translate_with_argos_package(
+    ctranslate2_mod,
     pkg,
     texts: list[str],
     cancel_check: Callable[[], bool] | None = None,
@@ -180,7 +176,7 @@ def _translate_with_package(
         raise TranslationCancelledError("İşlem kullanıcı tarafından iptal edildi.")
 
     model_path = str(pkg.package_path / "model")
-    translator = ctranslate2.Translator(
+    translator = ctranslate2_mod.Translator(
         model_path,
         device="cpu",
         compute_type="int8",
@@ -247,30 +243,31 @@ def _translate_with_package(
         gc.collect()
 
 
-def translate_texts(
+def _translate_texts_argos(
     texts: list[str],
     source_lang: str,
     target_lang: str,
     cancel_check: Callable[[], bool] | None = None,
 ) -> list[str]:
-    """Verilen metin listesini source_lang dilinden target_lang diline çevirir."""
+    """Çevrimdışı yedek olarak Argos Translate'i tembel yükleyerek çeviri yapar."""
     if not texts:
         return []
 
     if cancel_check and cancel_check():
         raise TranslationCancelledError("İşlem kullanıcı tarafından iptal edildi.")
 
-    packages = ensure_language_packages(source_lang, target_lang)
+    argos_package, ctranslate2_mod = _import_argos_dependencies()
+    packages = _ensure_argos_packages(argos_package, source_lang, target_lang)
     if not packages:
         return [(text or "").strip() for text in texts]
 
     current_texts = list(texts)
     try:
-        # Pivot çeviride iki modeli aynı anda RAM'de tutmamak için paketleri sırayla çalıştır
         for pkg in packages:
             if cancel_check and cancel_check():
                 raise TranslationCancelledError("İşlem kullanıcı tarafından iptal edildi.")
-            current_texts = _translate_with_package(
+            current_texts = _translate_with_argos_package(
+                ctranslate2_mod,
                 pkg,
                 current_texts,
                 cancel_check=cancel_check,
@@ -280,8 +277,65 @@ def translate_texts(
         raise
     except Exception as exc:
         raise TranslationError(
-            f"Altyazılar çevrilirken hata oluştu: {exc}"
+            f"Çevrimdışı yedek çeviride hata oluştu: {exc}"
         ) from exc
+
+
+def translate_texts(
+    texts: list[str],
+    source_lang: str,
+    target_lang: str,
+    cancel_check: Callable[[], bool] | None = None,
+) -> list[str]:
+    """Önce deep-translator (GoogleTranslator), ağ hatasında tembel Argos Translate ile çevirir."""
+    if not texts:
+        return []
+
+    source = _normalize_lang(source_lang)
+    target = _normalize_lang(target_lang)
+    if not source or not target:
+        raise TranslationError("Kaynak ve hedef dil kodları boş olamaz.")
+
+    if source == target:
+        return [(text or "").strip() for text in texts]
+
+    if cancel_check and cancel_check():
+        raise TranslationCancelledError("İşlem kullanıcı tarafından iptal edildi.")
+
+    results: list[str] = []
+    failed_index: int | None = None
+
+    try:
+        from deep_translator import GoogleTranslator
+
+        translator = GoogleTranslator(source=source, target=target)
+        for idx, text in enumerate(texts):
+            if cancel_check and cancel_check():
+                raise TranslationCancelledError("İşlem kullanıcı tarafından iptal edildi.")
+
+            cleaned = (text or "").strip()
+            if not cleaned:
+                results.append("")
+                continue
+
+            translated = translator.translate(cleaned)
+            results.append((translated or "").strip())
+
+        return results
+    except TranslationCancelledError:
+        raise
+    except Exception:
+        failed_index = len(results)
+
+    # Ağ/bağlantı hatasında kalan cümleler için argostranslate'i yalnızca burada içe aktar
+    remaining_texts = texts[failed_index:]
+    fallback_results = _translate_texts_argos(
+        remaining_texts,
+        source_lang=source,
+        target_lang=target,
+        cancel_check=cancel_check,
+    )
+    return results + fallback_results
 
 
 def clean_word(word: str) -> str:

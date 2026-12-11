@@ -17,8 +17,8 @@ from backend.transcribe import (
     TranscriptionCancelledError,
     TranscriptionError,
     normalize_model_size,
-    release_models,
     transcribe_audio,
+    unload_model,
 )
 from backend.translate import (
     TranslationCancelledError,
@@ -46,7 +46,7 @@ jobs_lock = threading.Lock()
 
 app = FastAPI(
     title="Çift Altyazı Dil Öğrenme API",
-    version="1.3.0",
+    version="1.3.1",
 )
 
 
@@ -155,12 +155,18 @@ def _run_transcription_job(
             progress=55,
             step=f"Konuşmalar metne dönüştürülüyor (faster-whisper · {model_size})...",
         )
-        segments = transcribe_audio(
+        segments, transcribe_notice = transcribe_audio(
             wav_path,
             source_lang=source_lang,
             model_size=model_size,
             cancel_check=cancel_check,
         )
+        if transcribe_notice:
+            _update_job(job_id, notice=transcribe_notice)
+
+        if model_size == "medium":
+            unload_model()
+
         if cancel_check():
             _mark_job_cancelled(job_id)
             return
@@ -186,7 +192,7 @@ def _run_transcription_job(
                     return
                 # Düşük RAM'li sistemlerde bellek yetmezse Whisper önbelleğini boşaltıp tekrar dene
                 if "memory" in str(exc).lower() or "alloc" in str(exc).lower():
-                    release_models()
+                    unload_model()
                     translations = translate_texts(
                         source_texts,
                         source_lang=source_lang,
@@ -333,6 +339,7 @@ def create_transcription(
             "step": "Video süresi kontrol ediliyor...",
             "segments": [],
             "error": None,
+            "notice": None,
             "cancelled": False,
         }
 
@@ -371,6 +378,7 @@ def get_job_status(job_id: str) -> dict[str, Any]:
             "step": job["step"],
             "segments": job["segments"],
             "error": job["error"],
+            "notice": job["notice"],
             "cancelled": job["cancelled"],
         }
 

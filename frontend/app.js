@@ -899,6 +899,7 @@ async function pollJobStatus(jobId) {
       const receivedSegments = Array.isArray(data && data.segments)
         ? data.segments
         : [];
+      const notice = data && data.notice ? String(data.notice).trim() : "";
 
       subtitleSegments = receivedSegments;
       lastRenderedIndex = -2;
@@ -906,14 +907,26 @@ async function pollJobStatus(jobId) {
 
       setProgressPanel(false);
       if (subtitleSegments.length > 0) {
-        setTranscribeStatus(
-          "ok",
-          `Çift altyazı hazır (${subtitleSegments.length} cümle/segment).`
-        );
+        if (notice) {
+          setTranscribeStatus(
+            "warning",
+            `Çift altyazı hazır (${subtitleSegments.length} cümle/segment) — ${notice}`
+          );
+        } else {
+          setTranscribeStatus(
+            "ok",
+            `Çift altyazı hazır (${subtitleSegments.length} cümle/segment).`
+          );
+        }
         updateActiveSubtitle();
       } else {
         resetSubtitles("Videoda konuşma tespit edilemedi.", "");
-        setTranscribeStatus("warning", "Videoda konuşma tespit edilemedi.");
+        setTranscribeStatus(
+          "warning",
+          notice
+            ? `Videoda konuşma tespit edilemedi — ${notice}`
+            : "Videoda konuşma tespit edilemedi."
+        );
       }
       setControlsBusy(false);
       return;
